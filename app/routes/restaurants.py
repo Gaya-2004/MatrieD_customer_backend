@@ -35,14 +35,16 @@ def list_restaurants(
     db: Session = Depends(get_db)
 ):
     """
-    List all restaurants for SUPER_ADMIN/ADMIN, or assigned restaurant for HOTEL_ADMIN/CASHIER.
+    List all restaurants for SUPER_ADMIN, or assigned restaurant for scoped staff roles.
     """
-    require_role(user, ["SUPER_ADMIN", "ADMIN", "HOTEL_ADMIN", "CASHIER"])
+    require_role(user, ["SUPER_ADMIN", "ADMIN", "MANAGER", "HOTEL_ADMIN", "CASHIER"])
     
     from ..models.user import User
     
-    if user.role in ["HOTEL_ADMIN", "CASHIER"]:
+    if user.role != "SUPER_ADMIN":
         target_id = user.restaurant_id
+        if restaurant_id is not None and target_id is not None and int(restaurant_id) != int(target_id):
+            raise HTTPException(status_code=403, detail=f"{user.role} can only access restaurant {target_id}")
         restaurants = db.query(Restaurant).filter(Restaurant.id == target_id).all() if target_id else []
     elif restaurant_id is not None:
         restaurants = db.query(Restaurant).filter(Restaurant.id == restaurant_id).all()
@@ -116,6 +118,7 @@ def create_restaurant(data: RestaurantCreateRequest, user = Depends(get_current_
 
 @router.get("/api/v1/restaurants/{restaurant_id}", response_model=RestaurantResponse)
 def get_restaurant(restaurant_id: int, user = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_role(user, ["SUPER_ADMIN", "ADMIN", "MANAGER", "HOTEL_ADMIN", "CASHIER", "WAITER"])
     restaurant = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurant not found")
@@ -125,6 +128,7 @@ def get_restaurant(restaurant_id: int, user = Depends(get_current_user), db: Ses
 
 @router.patch("/api/v1/restaurants/{restaurant_id}", response_model=RestaurantResponse)
 def update_restaurant(restaurant_id: int, data: RestaurantUpdateRequest, user = Depends(get_current_user), db: Session = Depends(get_db)):
+    require_role(user, ["SUPER_ADMIN", "ADMIN", "MANAGER", "HOTEL_ADMIN"])
     restaurant = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurant not found")

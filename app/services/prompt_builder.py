@@ -9,11 +9,16 @@ from app.db import SessionLocal
 from app.models.menu import MenuCategory, MenuItem
 
 
-def get_menu_data():
+def get_menu_data(restaurant_id: int | None = None):
     db = SessionLocal()
     try:
-        categories = db.query(MenuCategory).all()
-        items = db.query(MenuItem).all()
+        cat_q = db.query(MenuCategory)
+        item_q = db.query(MenuItem).filter(MenuItem.is_deleted == False, MenuItem.is_available == True)
+        if restaurant_id is not None:
+            cat_q = cat_q.filter(MenuCategory.restaurant_id == restaurant_id)
+            item_q = item_q.filter(MenuItem.restaurant_id == restaurant_id)
+        categories = cat_q.all()
+        items = item_q.all()
 
         menu_categories = [{"id": str(c.id), "name": c.name} for c in categories]
         menu_items = []

@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 # pyrefly: ignore [missing-import]
 from fastapi.middleware.cors import CORSMiddleware
-from .routes import auth, menu, orders, table, inventory, restaurants, reports, customer, recipes, customer_delivery, delivery_assignments, delivery_tracking, payments, rider, catering, admin_catering, data_management, waiter, chat
+from .routes import auth, menu, orders, table, inventory, restaurants, reports, customer, recipes, customer_delivery, delivery_assignments, delivery_tracking, payments, rider, catering, admin_catering, data_management, waiter, chat, operations
 from .mcp import router as mcp_router
 
 import logging
@@ -24,12 +24,8 @@ app = FastAPI()
 
 @app.on_event("startup")
 def startup_event():
-    app_env = os.getenv("ENVIRONMENT", os.getenv("APP_ENV", "development")).lower()
-    alembic_managed = os.getenv("ALEMBIC_MANAGED", "false").lower() in ("true", "1", "yes")
-    is_managed_env = app_env in ("staging", "production") or alembic_managed
-
-    skip_migrations = is_managed_env or os.getenv("SKIP_AUTO_MIGRATION", "false").lower() in ("true", "1", "yes")
-    skip_seed = is_managed_env or os.getenv("SKIP_DEFAULT_SEEDING", "false").lower() in ("true", "1", "yes")
+    skip_migrations = os.getenv("SKIP_AUTO_MIGRATION", "false").lower() in ("true", "1", "yes")
+    skip_seed = os.getenv("SKIP_DEFAULT_SEEDING", "false").lower() in ("true", "1", "yes")
 
     if not skip_migrations:
         try:
@@ -38,7 +34,7 @@ def startup_event():
         except Exception as e:
             logger.warning(f"Auto-migration skipped or failed: {e}")
     else:
-        logger.info("Auto-migration skipped (Alembic-managed / staging / production).")
+        logger.info("Auto-migration skipped to avoid altering database.")
 
     if not skip_seed:
         try:
@@ -47,7 +43,7 @@ def startup_event():
         except Exception as e:
             logger.warning(f"Default seeding check failed: {e}")
     else:
-        logger.info("Default seeding skipped (Alembic-managed / staging / production).")
+        logger.info("Default seeding skipped to avoid modifying database.")
 
 @app.get("/health")
 def health_check():
@@ -178,3 +174,4 @@ app.include_router(admin_catering.router)
 app.include_router(data_management.router)
 app.include_router(waiter.router)
 app.include_router(chat.router)
+app.include_router(operations.router)

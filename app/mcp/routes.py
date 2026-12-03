@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 # pyrefly: ignore [missing-import]
 from ..utils.dependencies import get_current_user, get_db
 # pyrefly: ignore [missing-import]
-from .client import GeminiClient
+from .client import get_gemini_client
 # pyrefly: ignore [missing-import]
 from .schemas import (
     MCPResponse,
@@ -35,7 +35,6 @@ from .schemas import (
 from .tools import build_tool_prompt, execute_tool, list_tool_definitions
 
 router = APIRouter()
-client = GeminiClient()
 
 # Sentence terminators, including the Devanagari/Bengali danda. Splitting only
 # on [.?!] meant Hindi/Tamil replies never hit a boundary and were therefore
@@ -297,6 +296,15 @@ async def natural_language_query(
     )
 
     try:
+        client = get_gemini_client()
+    except RuntimeError as e:
+        return MCPResponse(
+            assistant_text=f"I'm sorry, I encountered an AI connection error: {e}",
+            tool_name=None,
+            tool_result=None,
+        )
+
+    try:
         parsed = await client.generate_json(
             full_prompt,
             audio_base64=request.audio_base64,
@@ -464,6 +472,7 @@ async def voice_assistant_query(
 
         raw_json_container = []
         try:
+            client = get_gemini_client()
             stream = client.generate_json_stream(
                 full_prompt,
                 audio_base64=request.audio_base64,
@@ -548,7 +557,7 @@ async def synthesize_voice(
     user=Depends(get_current_user),
 ):
     try:
-        audio_body = await client.generate_speech(request.text, audio_encoding=request.audio_encoding)
+        audio_body = await get_gemini_client().generate_speech(request.text, audio_encoding=request.audio_encoding)
         return MCPVoiceResponse(
             assistant_text=request.text,
             tool_name=None,

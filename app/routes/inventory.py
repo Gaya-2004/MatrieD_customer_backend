@@ -28,12 +28,15 @@ def get_inventory(
     """
     Get inventory items with role-based access control
     """
-    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN"])
-    restaurant_id = resolve_restaurant_id(user, restaurant_id)
-    
+    require_role(user, ["HOTEL_ADMIN", "ADMIN", "MANAGER", "SUPER_ADMIN"])
+    effective_rid = resolve_restaurant_id(user, restaurant_id)
+
     query = db.query(InventoryItem)
-    if restaurant_id is not None:
-        query = query.filter(InventoryItem.restaurant_id == restaurant_id)
+    if effective_rid is not None:
+        query = query.filter(InventoryItem.restaurant_id == effective_rid)
+    else:
+        # Never surface orphaned unowned rows in restaurant inventory views
+        query = query.filter(InventoryItem.restaurant_id.isnot(None))
 
     if date == "overall":
         # Get the latest entry for each item name
@@ -63,14 +66,12 @@ def update_inventory(
     - SUPER_ADMIN: Can update items from any restaurant
     - HOTEL_ADMIN: Can only update items from their restaurant
     """
-    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN"])
+    require_role(user, ["HOTEL_ADMIN", "ADMIN", "MANAGER", "SUPER_ADMIN"])
 
     item = db.query(InventoryItem).filter(InventoryItem.id == inventory_id).first()
 
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
-
-    require_restaurant_access(user, item.restaurant_id)
 
     require_restaurant_access(user, item.restaurant_id)
  
@@ -122,22 +123,25 @@ def delete_inventory(
 @router.post("/api/v1/inventory")
 def create_inventory(
     data: dict,
+    restaurant_id: int | None = None,
     user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Create a new inventory item
+    Create a new inventory item scoped to a specific restaurant
     """
-    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN"])
+    require_role(user, ["HOTEL_ADMIN", "ADMIN", "MANAGER", "SUPER_ADMIN"])
 
-    restaurant_id = resolve_restaurant_id(user, data.get("restaurant_id"))
+    target_rid = resolve_restaurant_id(user, data.get("restaurant_id") if data.get("restaurant_id") is not None else restaurant_id)
+    if target_rid is None:
+        raise HTTPException(status_code=400, detail="restaurant_id is required")
 
     if not data.get("name"):
         raise HTTPException(status_code=400, detail="Name is required")
 
     from datetime import datetime
     new_item = InventoryItem(
-        restaurant_id=restaurant_id,
+        restaurant_id=target_rid,
         name=data["name"],
         open_stock=data.get("open_stock", 0.0),
         purchase=data.get("purchase", 0.0),
@@ -192,15 +196,18 @@ async def scan_inventory(
 @router.post("/api/v1/inventory/bulk")
 def bulk_update_inventory(
     items: List[dict],
+    restaurant_id: int | None = None,
     user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Bulk create or update inventory items
+    Bulk create or update inventory items for a single restaurant
     """
-    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN"])
-    
-    restaurant_id = resolve_restaurant_id(user, None)
+    require_role(user, ["HOTEL_ADMIN", "ADMIN", "MANAGER", "SUPER_ADMIN"])
+
+    target_rid = resolve_restaurant_id(user, restaurant_id)
+    if target_rid is None:
+        raise HTTPException(status_code=400, detail="restaurant_id is required")
     
     updated_count = 0
     created_count = 0
@@ -224,7 +231,7 @@ def bulk_update_inventory(
             
         # Check if item exists for this SPECIFIC DATE
         existing_item = db.query(InventoryItem).filter(
-            InventoryItem.restaurant_id == restaurant_id,
+            InventoryItem.restaurant_id == target_rid,
             InventoryItem.name.ilike(name),
             InventoryItem.report_date == item_date
         ).first()
@@ -240,7 +247,7 @@ def bulk_update_inventory(
             updated_count += 1
         else:
             new_item = InventoryItem(
-                restaurant_id=restaurant_id,
+                restaurant_id=target_rid,
                 name=name,
                 open_stock=open_stock,
                 purchase=purchase,

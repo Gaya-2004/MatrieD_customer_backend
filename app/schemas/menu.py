@@ -6,6 +6,10 @@ class MenuCategoryCreate(BaseModel):
     description: Optional[str] = None
     restaurant_id: Optional[int] = None
 
+class MenuCategoryUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+
 class MenuCategoryResponse(MenuCategoryCreate):
     id: int
 
@@ -15,6 +19,7 @@ class MenuCategoryResponse(MenuCategoryCreate):
 class MenuItemCreate(BaseModel):
     item_code: Optional[str] = None
     ac_type: Optional[str] = "Both"
+    food_type: Optional[str] = "VEG"
     name: str
     description: Optional[str] = None
     price: float
@@ -33,6 +38,8 @@ class MenuItemResponse(MenuItemCreate):
 class MenuItemUpdate(BaseModel):
     item_code: Optional[str] = None
     ac_type: Optional[str] = None
+    food_type: Optional[str] = None
+    category_id: Optional[int] = None
     name: Optional[str] = None
     description: Optional[str] = None
     price: Optional[float] = None

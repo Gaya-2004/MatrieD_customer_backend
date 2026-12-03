@@ -38,11 +38,13 @@ def get_inventory(db: Session, user, **kwargs) -> list[dict]:
     query = filter_by_user_restaurant(user, db.query(InventoryItem))
     return [{"id": i.id, "name": i.name, "balance": float(i.balance), "unit": i.unit} for i in query.all()]
 
-def create_inventory_item(db: Session, user, name: str, unit: str, open_stock: float = 0.0) -> dict:
-    require_role(user, ["SUPER_ADMIN", "HOTEL_ADMIN"])
-    # Determine correct restaurant_id
-    restaurant_id = user.restaurant_id if user.restaurant_id else 1 # Default to 1 if super admin didn't provide
-    item = InventoryItem(name=name, unit=unit, open_stock=open_stock, balance=open_stock, restaurant_id=restaurant_id)
+def create_inventory_item(db: Session, user, name: str, unit: str, open_stock: float = 0.0, restaurant_id: int | None = None) -> dict:
+    require_role(user, ["SUPER_ADMIN", "HOTEL_ADMIN", "ADMIN", "MANAGER"])
+    from ..utils.roles import resolve_restaurant_id
+    target_rid = resolve_restaurant_id(user, restaurant_id)
+    if not target_rid:
+        raise HTTPException(400, "restaurant_id is required")
+    item = InventoryItem(name=name, unit=unit, open_stock=open_stock, balance=open_stock, restaurant_id=target_rid)
     db.add(item)
     db.commit()
     return {"message": f"Inventory item {name} created", "id": item.id}
@@ -62,11 +64,18 @@ def list_menu_categories(db: Session, user, **kwargs) -> list[dict]:
     return [{"id": c.id, "name": c.name} for c in query.all()]
 
 def create_menu_item(db: Session, user, name: str, price: float, category_id: int, description: str = "", is_veg: bool = True) -> dict:
-    require_role(user, ["SUPER_ADMIN", "HOTEL_ADMIN"])
+    require_role(user, ["SUPER_ADMIN", "HOTEL_ADMIN", "ADMIN", "MANAGER"])
     cat = db.query(MenuCategory).filter(MenuCategory.id == category_id).first()
     if not cat: raise HTTPException(404, "Category not found")
     require_restaurant_access(user, cat.restaurant_id)
-    item = MenuItem(name=name, price=price, category_id=category_id, description=description, is_veg=is_veg, restaurant_id=cat.restaurant_id)
+    item = MenuItem(
+        name=name,
+        price=price,
+        category_id=category_id,
+        description=description,
+        food_type="VEG" if is_veg else "NON_VEG",
+        restaurant_id=cat.restaurant_id,
+    )
     db.add(item)
     db.commit()
     return {"message": f"Menu item {name} created", "id": item.id}
@@ -85,15 +94,18 @@ def get_tables(db: Session, user, **kwargs) -> list[dict]:
     query = filter_by_user_restaurant(user, db.query(Table))
     return [{"id": t.id, "table_number": t.table_number, "status": t.status, "capacity": t.capacity} for t in query.all()]
 
-def create_table(db: Session, user, table_number: str, capacity: int = 4) -> dict:
-    require_role(user, ["SUPER_ADMIN", "HOTEL_ADMIN"])
-    restaurant_id = user.restaurant_id if user.restaurant_id else 1
-    
-    existing = db.query(Table).filter(Table.restaurant_id == restaurant_id, Table.table_number == table_number).first()
+def create_table(db: Session, user, table_number: str, capacity: int = 4, restaurant_id: int | None = None) -> dict:
+    require_role(user, ["SUPER_ADMIN", "HOTEL_ADMIN", "ADMIN", "MANAGER"])
+    from ..utils.roles import resolve_restaurant_id
+    target_rid = resolve_restaurant_id(user, restaurant_id)
+    if not target_rid:
+        raise HTTPException(400, "restaurant_id is required")
+
+    existing = db.query(Table).filter(Table.restaurant_id == target_rid, Table.table_number == table_number).first()
     if existing:
         raise HTTPException(400, f"Table number {table_number} already exists for this restaurant.")
-        
-    table = Table(table_number=table_number, capacity=capacity, status="Vacant", restaurant_id=restaurant_id)
+
+    table = Table(table_number=table_number, capacity=capacity, status="Vacant", restaurant_id=target_rid)
     db.add(table)
     db.commit()
     return {"message": f"Table {table_number} created", "id": table.id}

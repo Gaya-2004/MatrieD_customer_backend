@@ -2,7 +2,7 @@ import os
 import bcrypt
 
 from jose import jwt
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from fastapi import HTTPException
 
 SECRET_KEY = os.getenv("SECRET_KEY")
@@ -17,12 +17,12 @@ import hashlib
 
 def hash_password(password: str):
     """
-    Hashes password using SHA-256 security.
+    Hashes password using salted bcrypt.
     """
     password = password.strip()
     if not password:
         raise HTTPException(status_code=400, detail="Password cannot be empty")
-    return hashlib.sha256(password.encode('utf-8')).hexdigest()
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(plain, hashed):
@@ -107,32 +107,3 @@ def create_token(user, account_type: str = "USER", expires_delta: timedelta = No
     }
 
     return jwt.encode(data, SECRET_KEY, algorithm=ALGORITHM)
-
-
-KDS_TERMINAL_EXPIRE_MINUTES = int(os.getenv("KDS_TERMINAL_EXPIRE_MINUTES", "720"))
-
-
-def create_kds_terminal_token(user, restaurant_id: int, device_id: str, expires_delta: timedelta = None):
-    """
-    Generate a 12h-default, revocable, branch-bound and device-bound token for a KDS terminal.
-    """
-    now = datetime.now(timezone.utc)
-    if not expires_delta:
-        expires_delta = timedelta(minutes=min(KDS_TERMINAL_EXPIRE_MINUTES, 720))
-    expire = now + expires_delta
-    jti = str(uuid.uuid4())
-
-    data = {
-        "user_id": str(user.id),
-        "sub": str(user.id),
-        "role": "KDS_TERMINAL",
-        "account_type": "KDS_TERMINAL",
-        "restaurant_id": restaurant_id,
-        "device_id": device_id,
-        "type": "kds_terminal",
-        "iat": int(now.timestamp()),
-        "nbf": int(now.timestamp()),
-        "exp": expire,
-        "jti": jti,
-    }
-    return jwt.encode(data, SECRET_KEY, algorithm=ALGORITHM), int(expires_delta.total_seconds()), jti, expire

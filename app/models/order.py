@@ -1,5 +1,5 @@
 # pyrefly: ignore [missing-import]
-from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey
+from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, UniqueConstraint
 # pyrefly: ignore [missing-import]
 from sqlalchemy.orm import relationship
 from ..db import Base
@@ -18,7 +18,7 @@ class Order(Base):
     __tablename__ = "orders"
 
     id = Column(Integer, primary_key=True, index=True)
-    restaurant_id = Column(Integer, index=True, nullable=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), index=True, nullable=True)
     table_id = Column(Integer, ForeignKey("tables.id"), index=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=True)
     status = Column(String, index=True, nullable=True)
@@ -47,9 +47,9 @@ class Order(Base):
     dine_in_session_id = Column(Integer, ForeignKey("dine_in_sessions.id"), nullable=True, index=True)
     order_source = Column(String(32), default="CUSTOMER_APP", nullable=True)
 
-    # Idempotency & Offline Outage Sync Tracking
-    idempotency_key = Column(String(255), unique=True, index=True, nullable=True)
-    client_order_id = Column(String(255), unique=True, index=True, nullable=True)
+    # Idempotency & Offline Outage Sync Tracking (per-restaurant unique)
+    idempotency_key = Column(String(255), index=True, nullable=True)
+    client_order_id = Column(String(255), index=True, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -58,11 +58,17 @@ class Order(Base):
     items = relationship("OrderItem", back_populates="order")
     dine_in_session = relationship("DineInSession", back_populates="orders")
 
+    __table_args__ = (
+        UniqueConstraint("restaurant_id", "idempotency_key", name="uq_orders_rest_idempotency_key"),
+        UniqueConstraint("restaurant_id", "client_order_id", name="uq_orders_rest_client_order_id"),
+    )
+
 
 class OrderItem(Base):
     __tablename__ = "order_items"
 
     id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), index=True, nullable=True)
     order_id = Column(Integer, ForeignKey("orders.id"), index=True)
     menu_item_id = Column(Integer, ForeignKey("menu_items.id"), index=True)
     quantity = Column(Float)

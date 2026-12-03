@@ -380,6 +380,12 @@ def update_admin_package(
     if not rows:
         raise HTTPException(status_code=404, detail="Catering package not found")
 
+    if user.role != "SUPER_ADMIN" and any(r.restaurant_id is None for r in rows):
+        raise HTTPException(
+            status_code=403,
+            detail="Shared catering templates cannot be edited by individual restaurants.",
+        )
+
     # Update common header fields on all rows for this package
     for r in rows:
         if data.name is not None:
@@ -474,6 +480,12 @@ def toggle_admin_package_availability(
     if not rows:
         raise HTTPException(status_code=404, detail="Catering package not found")
 
+    if user.role != "SUPER_ADMIN" and any(r.restaurant_id is None for r in rows):
+        raise HTTPException(
+            status_code=403,
+            detail="Shared catering templates cannot be edited by individual restaurants.",
+        )
+
     for r in rows:
         r.is_available = payload.is_available
 
@@ -509,8 +521,17 @@ def delete_admin_package(
     if not rows:
         raise HTTPException(status_code=404, detail="Catering package not found")
 
-    # Check for existing catering orders referencing this package code
-    existing_orders_count = db.query(CateringOrder).filter(CateringOrder.package_code == package_code).count()
+    if user.role != "SUPER_ADMIN" and any(r.restaurant_id is None for r in rows):
+        raise HTTPException(
+            status_code=403,
+            detail="Shared catering templates cannot be edited by individual restaurants.",
+        )
+
+    # Check for existing catering orders referencing this package code within this restaurant scope
+    orders_q = db.query(CateringOrder).filter(CateringOrder.package_code == package_code)
+    if effective_restaurant_id is not None:
+        orders_q = orders_q.filter(CateringOrder.restaurant_id == effective_restaurant_id)
+    existing_orders_count = orders_q.count()
 
     if existing_orders_count > 0:
         # Safe deactivation (soft delete) to protect order history integrity

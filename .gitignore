@@ -16,3 +16,4 @@ inspect_schema.py
 *.code-workspace
 static/rider_documents/*
 !static/rider_documents/.gitkeep
+backups/

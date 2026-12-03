@@ -91,22 +91,13 @@ class CustomerLoginPayload(BaseModel):
     verification_token: Optional[str] = None
 
 
-CUSTOMER_TOKEN_EXPIRE_MINUTES = int(os.getenv("CUSTOMER_TOKEN_EXPIRE_MINUTES", str(60 * 24 * 7)))
-
-
 def _build_token(phone: str, customer_id: int) -> str:
     from ..utils.auth import SECRET_KEY, ALGORITHM
-    now = datetime.utcnow()
-    expire = now + timedelta(minutes=CUSTOMER_TOKEN_EXPIRE_MINUTES)
     return jwt.encode({
-        "sub": phone,
+        "sub": phone, 
         "user_id": str(customer_id),
         "role": "CUSTOMER",
-        "account_type": "CUSTOMER",
-        "type": "access",
-        "iat": int(now.timestamp()),
-        "nbf": int(now.timestamp()),
-        "exp": expire,
+        "account_type": "CUSTOMER"
     }, SECRET_KEY, algorithm=ALGORITHM)
 
 
@@ -664,15 +655,7 @@ def place_order(
         
         restaurant = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
         if not restaurant:
-            # If restaurant not found, check if items in cart belong to a valid restaurant
-            if payload.cart and len(payload.cart) > 0:
-                first_item = db.query(MenuItem).filter(MenuItem.id == payload.cart[0].id).first()
-                if first_item:
-                    restaurant = db.query(Restaurant).filter(Restaurant.id == first_item.restaurant_id).first()
-                    if restaurant:
-                        restaurant_id = restaurant.id
-            if not restaurant:
-                raise HTTPException(status_code=404, detail="Restaurant not found")
+            raise HTTPException(status_code=404, detail="Restaurant not found")
 
         # 1. Resolve Idempotency Keys (Header has priority, fallback to payload body)
         keys_to_check = set()
@@ -694,9 +677,10 @@ def place_order(
         elif keys_to_check:
             primary_idempotency_key = next(iter(keys_to_check))
 
-        # Check if key already exists (Idempotency Guarantee)
+        # Check if key already exists within THIS restaurant (Idempotency Guarantee)
         if keys_to_check:
             existing_order = db.query(Order).options(joinedload(Order.items)).filter(
+                Order.restaurant_id == restaurant_id,
                 or_(
                     Order.idempotency_key.in_(keys_to_check),
                     Order.client_order_id.in_(keys_to_check)
@@ -988,21 +972,20 @@ def place_order(
 
         clean_payment_method = "Cash" if is_delivery_cash else (payload.payment_method or "UPI")
 
-        # Calculate authoritative totals from the DB
+        # Calculate authoritative totals strictly from this restaurant's menu
         calculated_subtotal = 0.0
         validated_items = []
         for item in payload.cart:
-            db_item = db.query(MenuItem).filter(MenuItem.id == item.id, MenuItem.restaurant_id == restaurant_id).first()
+            db_item = db.query(MenuItem).filter(
+                MenuItem.id == item.id,
+                MenuItem.restaurant_id == restaurant_id,
+                MenuItem.is_deleted == False,
+            ).first()
             if not db_item:
-                fallback_source = db.query(MenuItem).filter(MenuItem.id == item.id).first()
-                if fallback_source:
-                    db_item = db.query(MenuItem).filter(
-                        MenuItem.name == fallback_source.name,
-                        MenuItem.restaurant_id == restaurant_id,
-                        MenuItem.is_deleted == False
-                    ).first()
-                if not db_item:
-                    raise HTTPException(status_code=404, detail=f"Menu item {item.id} not found in this restaurant")
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Menu item {item.id} does not belong to restaurant {restaurant_id}",
+                )
             qty = max(1, item.quantity)
             price = float(db_item.price)
             calculated_subtotal += price * qty
@@ -1716,8 +1699,16 @@ def settle_dine_in_session(
         if existing_bill_no:
             session_bill_no = existing_bill_no
         else:
-            max_bill_no = db.query(func.max(Order.bill_no)).scalar() or 0
-            session_bill_no = (max_bill_no or 0) + 1
+            from ..utils.counters import next_restaurant_counter
+            max_bill_no = (
+                db.query(func.max(Order.bill_no))
+                .filter(Order.restaurant_id == session_obj.restaurant_id)
+                .scalar()
+                or 0
+            )
+            session_bill_no = next_restaurant_counter(
+                db, session_obj.restaurant_id, "BILL", "ALL", min_seed=max_bill_no
+            )
 
         # Update all session orders
         for o in session_orders:
@@ -2472,7 +2463,10 @@ def get_order_by_id(
 
     # Order lookup authorization
     caller = resolve_order_caller(request, db)
-    if caller and caller.get("type") == "CUSTOMER":
+    if caller and caller.get("type") == "STAFF":
+        from ..utils.roles import require_restaurant_access
+        require_restaurant_access(caller["user"], order.restaurant_id)
+    elif caller and caller.get("type") == "CUSTOMER":
         cust = caller["customer"]
         cust_phone = normalize_phone(cust.phone)
         order_phone = normalize_phone(order.customer_phone) if order.customer_phone else None
@@ -2619,7 +2613,10 @@ def get_public_order(
 
     # Authorize lookup
     caller = resolve_order_caller(request, db)
-    if caller and caller.get("type") == "CUSTOMER":
+    if caller and caller.get("type") == "STAFF":
+        from ..utils.roles import require_restaurant_access
+        require_restaurant_access(caller["user"], order.restaurant_id)
+    elif caller and caller.get("type") == "CUSTOMER":
         cust = caller["customer"]
         cust_phone = normalize_phone(cust.phone)
         order_phone = normalize_phone(order.customer_phone) if order.customer_phone else None
@@ -3072,7 +3069,13 @@ def get_customer_recommendations(
     # Pre-fetch all necessary menu items to build frontend-ready objects
     all_needed_ids = set(favorite_ids) | set(popular_item_ids) | set(freq_item_ids)
     if all_needed_ids:
-        menu_items = db.query(MenuItem).filter(MenuItem.id.in_(all_needed_ids)).all()
+        menu_q = db.query(MenuItem).filter(
+            MenuItem.id.in_(all_needed_ids),
+            MenuItem.is_deleted == False,
+        )
+        if restaurant_id is not None:
+            menu_q = menu_q.filter(MenuItem.restaurant_id == restaurant_id)
+        menu_items = menu_q.all()
     else:
         menu_items = []
     menu_map = {m.id: m for m in menu_items}

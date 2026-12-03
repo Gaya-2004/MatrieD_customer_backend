@@ -1,5 +1,5 @@
 # pyrefly: ignore [missing-import]
-from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey
+from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Index
 # pyrefly: ignore [missing-import]
 from sqlalchemy.orm import relationship
 from ..db import Base
@@ -9,18 +9,22 @@ class MenuCategory(Base):
     __tablename__ = "menu_categories"
 
     id = Column(Integer, primary_key=True, index=True)
-    restaurant_id = Column(Integer, index=True, nullable=True)
-    name = Column(String, unique=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), index=True, nullable=True)
+    name = Column(String, index=True)
     description = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     items = relationship("MenuItem", back_populates="category")
+
+    __table_args__ = (
+        Index("ix_menu_categories_rest_name", "restaurant_id", "name"),
+    )
 
 
 class MenuItem(Base):
     __tablename__ = "menu_items"
 
     id = Column(Integer, primary_key=True, index=True)
-    restaurant_id = Column(Integer, index=True, nullable=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), index=True, nullable=True)
     category_id = Column(Integer, ForeignKey("menu_categories.id"), index=True)
     item_code = Column(String, index=True, nullable=True)
     ac_type = Column(String, default="Both")

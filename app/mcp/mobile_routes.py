@@ -31,13 +31,12 @@ from typing import Any, Dict, Optional
 from ..utils.dependencies import get_db
 from ..schemas.mobile_mcp import MobileCustomerMCPRequest, MobileCustomerMCPResponse, UIAction, MobileAgentData
 from ..prompts.mobile_customer_agent import MOBILE_CUSTOMER_AGENT_PROMPT
-from .client import GeminiClient
+from .client import get_gemini_client
 from .routes import _generate_tts_audio
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-client = GeminiClient()
 
 
 # ─── Schema for tool-data endpoint ───────────────────────────────────────────────
@@ -135,10 +134,6 @@ async def mobile_agent_tool(
                 items = q.filter(MenuItem.restaurant_id == restaurant_id).all()
                 cat_q = db.query(MenuCategory).filter(MenuCategory.restaurant_id == restaurant_id)
                 all_categories = cat_q.all()
-                # If query specified and no items in current outlet, search all outlets as graceful fallback
-                if query_str and len(items) == 0:
-                    items = q.all()
-                    all_categories = db.query(MenuCategory).all()
             else:
                 items = q.all()
                 all_categories = db.query(MenuCategory).all()
@@ -201,34 +196,7 @@ async def mobile_agent_tool(
                         if score > 0:
                             scored_items.append((score, i))
                     
-                    # If outlet items had no strong match (score < 50), search all outlets for better match
-                    if restaurant_id and (not scored_items or scored_items[0][0] < 50):
-                        all_items = db.query(MenuItem).filter(MenuItem.is_available == True, MenuItem.is_deleted == False).all()
-                        global_scored = []
-                        for gi in all_items:
-                            g_name = gi.name.lower()
-                            g_desc = (gi.description or "").lower()
-                            g_score = 0
-                            if query_lower == g_name:
-                                g_score += 200
-                            elif query_lower in g_name:
-                                g_score += 100
-                            g_matched = 0
-                            for kw in keywords:
-                                if kw in g_name:
-                                    g_score += 20
-                                    g_matched += 1
-                                elif kw in g_desc:
-                                    g_score += 5
-                                    g_matched += 1
-                            if g_matched == len(keywords):
-                                g_score += 50
-                            if g_score >= 50:
-                                global_scored.append((g_score, gi))
-                        if global_scored:
-                            scored_items = global_scored
-
-                    # Sort by highest score first
+                    # Sort by highest score first (strictly within requested restaurant)
                     scored_items.sort(key=lambda x: x[0], reverse=True)
                     items = [x[1] for x in scored_items]
 
@@ -623,7 +591,7 @@ async def mobile_customer_chat(
         try:
             import asyncio
             parsed = await asyncio.wait_for(
-                client.generate_json(full_prompt, audio_base64=request.audio_base64),
+                get_gemini_client().generate_json(full_prompt, audio_base64=request.audio_base64),
                 timeout=1.5
             )
         except Exception as gemini_err:

@@ -49,11 +49,9 @@ def find_matching_menu_items(db: Session, query: str, restaurant_id: Optional[in
     Finds matching menu items from real backend DB using strict keyword and exact-word matching.
     Prioritizes plain/canonical items (e.g. 'Idly (2)') over modified items ('Mini Kaima Idly').
     """
-    q = db.query(MenuItem).filter(MenuItem.is_deleted == False)
-    if restaurant_id:
+    q = db.query(MenuItem).filter(MenuItem.is_deleted == False, MenuItem.is_available == True)
+    if restaurant_id is not None:
         items = q.filter(MenuItem.restaurant_id == restaurant_id).all()
-        if not items:
-            items = q.all()
     else:
         items = q.all()
 

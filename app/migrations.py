@@ -9,9 +9,10 @@ import os
 from .db import engine, Base
 from .models import (
     User, MenuCategory, MenuItem, Table, Order, OrderItem, InventoryItem,
-    DeliveryPartner, DeliveryAssignment, RiderLocation, DeliveryStatusHistory
+    DeliveryPartner, DeliveryAssignment, RiderLocation, DeliveryStatusHistory,
+    Expense, TaxConfig, DiscountConfig, KOTTicket, RefundRecord, RestaurantCounter,
 )
-from .models.customer import Customer, CustomerAddress, LoyaltyTransaction, CustomerFavorite
+from .models.customer import Customer, CustomerAddress, LoyaltyTransaction, CustomerFavorite, CustomerOTPChallenge
 
 def create_tables():
     """
@@ -69,17 +70,19 @@ def create_tables():
                         pass # column already exists
 
                 try:
+                    conn.execute(text("DROP INDEX IF EXISTS ix_orders_idempotency_key;"))
                     conn.execute(text(
-                        "CREATE UNIQUE INDEX IF NOT EXISTS ix_orders_idempotency_key "
-                        "ON orders (idempotency_key) WHERE idempotency_key IS NOT NULL;"
+                        "CREATE UNIQUE INDEX IF NOT EXISTS ix_orders_rest_idempotency_key "
+                        "ON orders (restaurant_id, idempotency_key) WHERE idempotency_key IS NOT NULL;"
                     ))
                     conn.commit()
                 except Exception:
                     pass
                 try:
+                    conn.execute(text("DROP INDEX IF EXISTS ix_orders_client_order_id;"))
                     conn.execute(text(
-                        "CREATE UNIQUE INDEX IF NOT EXISTS ix_orders_client_order_id "
-                        "ON orders (client_order_id) WHERE client_order_id IS NOT NULL;"
+                        "CREATE UNIQUE INDEX IF NOT EXISTS ix_orders_rest_client_order_id "
+                        "ON orders (restaurant_id, client_order_id) WHERE client_order_id IS NOT NULL;"
                     ))
                     conn.commit()
                 except Exception:

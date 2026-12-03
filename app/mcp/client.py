@@ -517,3 +517,15 @@ class GeminiClient:
 
         return None
 
+
+_default_client: GeminiClient | None = None
+
+
+def get_gemini_client() -> GeminiClient:
+    """Return a lazily initialized shared GeminiClient instance."""
+    global _default_client
+    if _default_client is None:
+        _default_client = GeminiClient()
+    return _default_client
+
+

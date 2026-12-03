@@ -9,17 +9,16 @@ from ..models.restaurant import Restaurant
 from ..models.table import Table
 from ..models.inventory import InventoryItem
 from ..schemas.order import OrderCreate
-from ..utils.roles import filter_by_user_restaurant, require_role, require_restaurant_access
+from ..utils.roles import filter_by_user_restaurant, require_role, require_restaurant_access, resolve_restaurant_id
 from ..utils.table_refs import parse_numeric_table_id
 from .tools_extended import EXTENDED_TOOLS
 
 
 def list_menu_items(db: Session, user, restaurant_id: int | None = None) -> list[dict]:
-    query = db.query(MenuItem).filter(MenuItem.is_available == True)
-    if restaurant_id is not None:
-        query = query.filter(MenuItem.restaurant_id == restaurant_id)
-    else:
-        query = filter_by_user_restaurant(user, query)
+    effective_rid = resolve_restaurant_id(user, restaurant_id)
+    query = db.query(MenuItem).filter(MenuItem.is_available == True, MenuItem.is_deleted == False)
+    if effective_rid is not None:
+        query = query.filter(MenuItem.restaurant_id == effective_rid)
 
     return [
         {
@@ -81,7 +80,7 @@ def get_order_status_public(db: Session, order_id: str) -> dict:
         return {"error": f"Invalid order ID format: {order_id}"}
         
     order = db.query(Order).filter(Order.id == oid).first()
-    if not order:
+    if not order or getattr(order, "order_source", None) == "CASHIER_POS":
         return {"error": "Order not found."}
         
     items = []
@@ -119,10 +118,10 @@ def search_menu_item_public(db: Session, name: str, restaurant_id: int | None = 
 
 
 def search_menu_item(db: Session, user, name: str, restaurant_id: int | None = None) -> list[dict]:
-    if restaurant_id is not None:
-        query = db.query(MenuItem).filter(MenuItem.restaurant_id == restaurant_id)
-    else:
-        query = filter_by_user_restaurant(user, db.query(MenuItem))
+    effective_rid = resolve_restaurant_id(user, restaurant_id)
+    query = db.query(MenuItem).filter(MenuItem.is_deleted == False)
+    if effective_rid is not None:
+        query = query.filter(MenuItem.restaurant_id == effective_rid)
 
     items = query.filter(MenuItem.name.ilike(f"%{name}%"), MenuItem.is_available == True).all()
     return [
@@ -192,6 +191,7 @@ def get_order_status(db: Session, user, order_id: int = None, table_number: str 
 
 
 def create_order(db: Session, user, payload: dict) -> dict:
+    require_role(user, ["HOTEL_ADMIN", "ADMIN", "MANAGER", "SUPER_ADMIN", "CASHIER", "WAITER"])
     order_data = OrderCreate.model_validate(payload)
     
     order_type = order_data.order_type.upper()
@@ -200,7 +200,7 @@ def create_order(db: Session, user, payload: dict) -> dict:
         raise HTTPException(status_code=400, detail=f"Invalid order type. Must be one of {valid_types}")
         
     # Validation logic based on order_type
-    restaurant_id = user.restaurant_id
+    restaurant_id = resolve_restaurant_id(user, payload.get("restaurant_id"))
     if order_type == "DINE_IN":
         if not order_data.table_id:
             raise HTTPException(status_code=400, detail="table_id is required for DINE_IN orders")
@@ -217,6 +217,9 @@ def create_order(db: Session, user, payload: dict) -> dict:
         order_data.table_id = None
         order_data.delivery_address_id = None
 
+    if not restaurant_id:
+        raise HTTPException(status_code=400, detail="restaurant_id is required")
+
     if not order_data.items:
         raise HTTPException(status_code=400, detail="Order must contain at least one item")
 
@@ -224,9 +227,13 @@ def create_order(db: Session, user, payload: dict) -> dict:
     order_items = []
 
     for item_payload in order_data.items:
-        menu_item = db.query(MenuItem).filter(MenuItem.id == item_payload.menu_item_id).first()
+        menu_item = db.query(MenuItem).filter(
+            MenuItem.id == item_payload.menu_item_id,
+            MenuItem.restaurant_id == restaurant_id,
+            MenuItem.is_deleted == False,
+        ).first()
         if not menu_item:
-            raise HTTPException(status_code=404, detail=f"Menu item {item_payload.menu_item_id} not found")
+            raise HTTPException(status_code=404, detail=f"Menu item {item_payload.menu_item_id} not found in restaurant {restaurant_id}")
 
         if not menu_item.is_available:
             raise HTTPException(status_code=400, detail=f"Menu item {menu_item.name} is not available")
@@ -253,6 +260,7 @@ def create_order(db: Session, user, payload: dict) -> dict:
 
     for menu_item, quantity, price in order_items:
         order_item = OrderItem(
+            restaurant_id=restaurant_id,
             order_id=order.id,
             menu_item_id=menu_item.id,
             quantity=quantity,
@@ -305,6 +313,7 @@ def navigate_to_page(db: Session, user, page: str, subtab: str = None) -> dict:
 
 
 def update_order_status(db: Session, user, order_id: int, status: str) -> dict:
+    require_role(user, ["HOTEL_ADMIN", "ADMIN", "MANAGER", "SUPER_ADMIN"])
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
@@ -327,7 +336,8 @@ def update_order_status(db: Session, user, order_id: int, status: str) -> dict:
 
 
 def update_menu_item(db: Session, user, item_name: str, price: float = None, is_available: bool = None, item_code: str = None, category_id: int = None) -> dict:
-    query = db.query(MenuItem).filter(MenuItem.name.ilike(f"%{item_name}%"))
+    require_role(user, ["HOTEL_ADMIN", "ADMIN", "MANAGER", "SUPER_ADMIN"])
+    query = db.query(MenuItem).filter(MenuItem.name.ilike(f"%{item_name}%"), MenuItem.is_deleted == False)
     query = filter_by_user_restaurant(user, query)
     item = query.first()
     
@@ -343,6 +353,12 @@ def update_menu_item(db: Session, user, item_name: str, price: float = None, is_
     if item_code is not None:
         item.item_code = item_code
     if category_id is not None:
+        cat = db.query(MenuCategory).filter(
+            MenuCategory.id == category_id,
+            MenuCategory.restaurant_id == item.restaurant_id,
+        ).first()
+        if not cat:
+            raise HTTPException(status_code=400, detail="Category does not belong to this restaurant")
         item.category_id = category_id
         
     db.commit()

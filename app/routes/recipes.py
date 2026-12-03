@@ -25,58 +25,66 @@ def get_db():
 @router.get("/api/v1/recipes", response_model=List[RecipeIngredientResponse])
 def get_recipes(
     menu_item_id: int | None = None,
+    restaurant_id: int | None = None,
     user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     Get recipes. If menu_item_id is provided, returns recipes for that specific item.
     """
-    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN"])
-    restaurant_id = resolve_restaurant_id(user, None)
-    
-    query = db.query(RecipeIngredient).filter(RecipeIngredient.restaurant_id == restaurant_id)
+    require_role(user, ["HOTEL_ADMIN", "ADMIN", "MANAGER", "SUPER_ADMIN"])
+    effective_rid = resolve_restaurant_id(user, restaurant_id)
+    if effective_rid is None:
+        raise HTTPException(status_code=400, detail="restaurant_id is required")
+
+    query = db.query(RecipeIngredient).filter(RecipeIngredient.restaurant_id == effective_rid)
     if menu_item_id:
         query = query.filter(RecipeIngredient.menu_item_id == menu_item_id)
-        
+
     return query.all()
 
 @router.post("/api/v1/recipes")
 def update_recipe(
     payload: RecipeUpdatePayload,
+    restaurant_id: int | None = None,
     user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     Overwrites the recipe for a specific menu item.
     """
-    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN"])
-    restaurant_id = resolve_restaurant_id(user, None)
-    
+    require_role(user, ["HOTEL_ADMIN", "ADMIN", "MANAGER", "SUPER_ADMIN"])
+    effective_rid = resolve_restaurant_id(user, restaurant_id)
+    if effective_rid is None:
+        raise HTTPException(status_code=400, detail="restaurant_id is required")
+
     # Verify menu item exists and belongs to restaurant
     menu_item = db.query(MenuItem).filter(
         MenuItem.id == payload.menu_item_id,
-        MenuItem.restaurant_id == restaurant_id
+        MenuItem.restaurant_id == effective_rid,
+        MenuItem.is_deleted == False,
     ).first()
-    
+
     if not menu_item:
         raise HTTPException(status_code=404, detail="Menu item not found")
-        
-    # Delete existing recipe ingredients for this menu item
+
+    # Delete existing recipe ingredients for this menu item within this restaurant
     db.query(RecipeIngredient).filter(
-        RecipeIngredient.menu_item_id == payload.menu_item_id
+        RecipeIngredient.menu_item_id == payload.menu_item_id,
+        RecipeIngredient.restaurant_id == effective_rid,
     ).delete()
-    
+
     # Add new ones
     for ing in payload.ingredients:
         new_ing = RecipeIngredient(
-            restaurant_id=restaurant_id,
+            restaurant_id=effective_rid,
             menu_item_id=payload.menu_item_id,
             inventory_item_name=ing.inventory_item_name,
             quantity=ing.quantity,
             unit=ing.unit
         )
         db.add(new_ing)
-        
+
     db.commit()
     return {"status": "success", "message": f"Recipe updated for {menu_item.name}"}
 
@@ -84,6 +92,7 @@ def update_recipe(
 @router.get("/api/v1/reports/consumption")
 def get_consumption_report(
     report_date: str,
+    restaurant_id: int | None = None,
     user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -92,8 +101,10 @@ def get_consumption_report(
     Actual Consumption = (Open Stock + Purchase) - Balance
     Theoretical Consumption = Sum of (Qty Sold * Recipe Qty)
     """
-    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN"])
-    restaurant_id = resolve_restaurant_id(user, None)
+    require_role(user, ["HOTEL_ADMIN", "ADMIN", "MANAGER", "SUPER_ADMIN"])
+    effective_rid = resolve_restaurant_id(user, restaurant_id)
+    if effective_rid is None:
+        raise HTTPException(status_code=400, detail="restaurant_id is required")
     
     try:
         parsed_date = datetime.strptime(report_date, "%Y-%m-%d").date()
@@ -111,7 +122,7 @@ def get_consumption_report(
     ).join(
         MenuItem, MenuItem.id == OrderItem.menu_item_id
     ).filter(
-        Order.restaurant_id == restaurant_id,
+        Order.restaurant_id == effective_rid,
         func.date(Order.created_at) == parsed_date,
         Order.status != "CANCELLED"
     ).group_by(OrderItem.menu_item_id, MenuItem.name).all()
@@ -124,7 +135,7 @@ def get_consumption_report(
     if items_sold_map:
         sold_menu_item_ids = list(items_sold_map.keys())
         recipes = db.query(RecipeIngredient).filter(
-            RecipeIngredient.restaurant_id == restaurant_id,
+            RecipeIngredient.restaurant_id == effective_rid,
             RecipeIngredient.menu_item_id.in_(sold_menu_item_ids)
         ).all()
         
@@ -142,7 +153,7 @@ def get_consumption_report(
                 
     # 3. Fetch Actual Consumption from Inventory for this date
     inventory_items = db.query(InventoryItem).filter(
-        InventoryItem.restaurant_id == restaurant_id,
+        InventoryItem.restaurant_id == effective_rid,
         InventoryItem.report_date == parsed_date
     ).all()
     

@@ -1,9 +1,11 @@
-from sqlalchemy import Column, Integer, String, Boolean, DateTime
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey
 from ..db import Base
 import enum
 from datetime import datetime
 
 class UserRole(str, enum.Enum):
+    SUPER_ADMIN = "SUPER_ADMIN"
+    HOTEL_ADMIN = "HOTEL_ADMIN"
     ADMIN = "ADMIN"
     MANAGER = "MANAGER"
     WAITER = "WAITER"
@@ -13,7 +15,7 @@ class User(Base):
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, index=True)
-    restaurant_id = Column(Integer, index=True, nullable=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), index=True, nullable=True)
     name = Column(String)
     email = Column(String, unique=True, index=True)
     # Optional phone for waiters — enforced unique via partial index in DB

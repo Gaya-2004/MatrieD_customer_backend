@@ -9,13 +9,6 @@ class LoginRequest(BaseModel):
 
 class KDSTerminalLoginRequest(BaseModel):
     restaurant_id: int
-    device_id: str
-
-
-class KDSTerminalRevokeRequest(BaseModel):
-    jti: Optional[str] = None
-    restaurant_id: Optional[int] = None
-    device_id: Optional[str] = None
 
 class SignupRequest(BaseModel):
     name: str
@@ -45,6 +38,25 @@ class ManagerUpdate(BaseModel):
     restaurant_id: Optional[int] = None
     is_active: Optional[bool] = None
     password: Optional[str] = None
+
+
+class CashierCreateRequest(BaseModel):
+    name: str
+    email: str
+    password: str
+    restaurant_id: Optional[int] = None
+
+
+class CashierUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    email: Optional[str] = None
+    restaurant_id: Optional[int] = None
+    is_active: Optional[bool] = None
+    password: Optional[str] = None
+
+
+class CashierPasswordResetRequest(BaseModel):
+    password: str
 
 # ── Waiter schemas (new — do not affect existing functionality) ────────────────
 

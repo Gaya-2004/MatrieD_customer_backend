@@ -51,6 +51,7 @@ class LoyaltyTransaction(Base):
     __tablename__ = "loyalty_transactions"
 
     id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), index=True, nullable=True)
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False, index=True)
     order_id = Column(Integer, ForeignKey("orders.id"), nullable=True, index=True)
     points = Column(Integer, nullable=False)
@@ -71,6 +72,7 @@ class CustomerFavorite(Base):
     __tablename__ = "customer_favorites"
 
     id = Column(Integer, primary_key=True, index=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), index=True, nullable=True)
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False, index=True)
     menu_item_id = Column(Integer, ForeignKey("menu_items.id"), nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)

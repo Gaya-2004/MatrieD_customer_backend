@@ -153,7 +153,11 @@ def rider_register(payload: RiderRegisterPayload, db: Session = Depends(get_db))
 
 
 @router.post("/api/v1/rider/auth/set-password")
-def set_rider_password(payload: SetPasswordPayload, db: Session = Depends(get_db)):
+def set_rider_password(
+    payload: SetPasswordPayload,
+    current_rider=Depends(get_current_rider),
+    db: Session = Depends(get_db),
+):
     raw_phone = payload.phone.strip()
     clean_digits = "".join([c for c in raw_phone if c.isdigit()])
     if len(clean_digits) == 12 and clean_digits.startswith("91"):
@@ -162,6 +166,10 @@ def set_rider_password(payload: SetPasswordPayload, db: Session = Depends(get_db
         clean_phone = clean_digits[1:]
     else:
         clean_phone = clean_digits
+
+    rider_digits = "".join([c for c in (current_rider.phone or "") if c.isdigit()])[-10:]
+    if clean_phone != rider_digits:
+        raise HTTPException(status_code=403, detail="Not authorized to reset another rider's password")
 
     if len(clean_phone) != 10 or clean_phone[0] not in ("6", "7", "8", "9"):
         raise HTTPException(

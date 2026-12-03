@@ -211,22 +211,25 @@ def list_waiters(
     - SUPER_ADMIN / ADMIN: sees all waiters, optionally filtered by restaurant_id (always keeping pending waiters).
     - HOTEL_ADMIN: sees only waiters assigned to their restaurant.
     """
-    require_role(user, ["SUPER_ADMIN", "ADMIN", "HOTEL_ADMIN"])
+    require_role(user, ["SUPER_ADMIN", "ADMIN", "MANAGER", "HOTEL_ADMIN"])
 
     from sqlalchemy import or_
 
     q = db.query(User).filter(User.role == "WAITER")
 
-    if user.role == "HOTEL_ADMIN":
+    if user.role != "SUPER_ADMIN":
+        if user.restaurant_id is None:
+            raise HTTPException(status_code=403, detail="User must have a restaurant assigned")
+        if restaurant_id is not None and int(restaurant_id) != int(user.restaurant_id):
+            raise HTTPException(status_code=403, detail=f"Access denied to restaurant {restaurant_id}")
         q = q.filter(User.restaurant_id == user.restaurant_id)
     elif restaurant_id is not None:
-        # If filtered by restaurant, also include unassigned pending waiters so approvals are never hidden
+        # When filtered to a specific restaurant by SUPER_ADMIN, include only that restaurant's waiters
+        # plus strictly unassigned waiters (restaurant_id IS NULL), never waiters belonging to other restaurants.
         q = q.filter(
             or_(
                 User.restaurant_id == restaurant_id,
                 User.restaurant_id.is_(None),
-                User.is_approved.is_(False),
-                User.is_approved.is_(None),
             )
         )
 
@@ -256,16 +259,17 @@ def approve_waiter(
 ):
     """
     Approve a pending waiter and assign them to exactly one existing hotel.
-    - SUPER_ADMIN / ADMIN: can assign to any restaurant.
-    - HOTEL_ADMIN: can only assign to their own restaurant.
+    - SUPER_ADMIN: can assign unassigned/own waiters to any restaurant.
+    - HOTEL_ADMIN/ADMIN/MANAGER: can only approve unassigned or own-restaurant waiters into their own restaurant.
     """
-    require_role(user, ["SUPER_ADMIN", "ADMIN", "HOTEL_ADMIN"])
+    require_role(user, ["SUPER_ADMIN", "ADMIN", "MANAGER", "HOTEL_ADMIN"])
 
-    if user.role == "HOTEL_ADMIN" and data.restaurant_id != user.restaurant_id:
-        raise HTTPException(
-            status_code=403,
-            detail="Hotel admin can only assign waiters to their own restaurant",
-        )
+    if user.role != "SUPER_ADMIN":
+        if user.restaurant_id is None or int(data.restaurant_id) != int(user.restaurant_id):
+            raise HTTPException(
+                status_code=403,
+                detail="Hotel admin can only assign waiters to their own restaurant",
+            )
 
     restaurant = db.query(Restaurant).filter(Restaurant.id == data.restaurant_id).first()
     if not restaurant:
@@ -274,6 +278,12 @@ def approve_waiter(
     waiter = db.query(User).filter(User.id == waiter_id, User.role == "WAITER").first()
     if not waiter:
         raise HTTPException(status_code=404, detail="Waiter not found")
+
+    if user.role != "SUPER_ADMIN" and waiter.restaurant_id is not None and int(waiter.restaurant_id) != int(user.restaurant_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: waiter belongs to another restaurant",
+        )
 
     waiter.restaurant_id = data.restaurant_id
     waiter.is_approved = True
@@ -299,16 +309,24 @@ def update_waiter(
 ):
     """
     Update waiter name, is_active, restaurant_id, or is_approved.
-    HOTEL_ADMIN can only modify waiters in their own restaurant.
+    Non-SUPER_ADMIN can only modify waiters in their own restaurant and cannot reassign restaurants.
     """
-    require_role(user, ["SUPER_ADMIN", "ADMIN", "HOTEL_ADMIN"])
+    require_role(user, ["SUPER_ADMIN", "ADMIN", "MANAGER", "HOTEL_ADMIN"])
 
     waiter = db.query(User).filter(User.id == waiter_id, User.role == "WAITER").first()
     if not waiter:
         raise HTTPException(status_code=404, detail="Waiter not found")
 
-    if user.role == "HOTEL_ADMIN" and waiter.restaurant_id != user.restaurant_id:
-        raise HTTPException(status_code=403, detail="Access denied to this waiter")
+    if user.role != "SUPER_ADMIN":
+        if waiter.restaurant_id != user.restaurant_id:
+            raise HTTPException(status_code=403, detail="Access denied to this waiter")
+        if "restaurant_id" in data and data["restaurant_id"] != user.restaurant_id:
+            raise HTTPException(status_code=403, detail="Cannot move waiter to another restaurant")
+
+    if "restaurant_id" in data and data["restaurant_id"] is not None:
+        rest = db.query(Restaurant).filter(Restaurant.id == data["restaurant_id"]).first()
+        if not rest:
+            raise HTTPException(status_code=404, detail="Target restaurant not found")
 
     allowed = {"name", "is_active", "restaurant_id", "is_approved"}
     for field in allowed:
@@ -330,12 +348,15 @@ def delete_waiter(
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Remove a waiter account. SUPER_ADMIN / ADMIN only."""
-    require_role(user, ["SUPER_ADMIN", "ADMIN"])
+    """Remove a waiter account (SUPER_ADMIN or owning HOTEL_ADMIN)."""
+    require_role(user, ["SUPER_ADMIN", "ADMIN", "MANAGER", "HOTEL_ADMIN"])
 
     waiter = db.query(User).filter(User.id == waiter_id, User.role == "WAITER").first()
     if not waiter:
         raise HTTPException(status_code=404, detail="Waiter not found")
+
+    if user.role != "SUPER_ADMIN" and waiter.restaurant_id != user.restaurant_id:
+        raise HTTPException(status_code=403, detail="Access denied to this waiter")
 
     db.delete(waiter)
     db.commit()

@@ -1,5 +1,5 @@
 # pyrefly: ignore [missing-import]
-from sqlalchemy import Column, Integer, String, Text, DateTime, Boolean, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Text, DateTime, Boolean, UniqueConstraint, ForeignKey
 # pyrefly: ignore [missing-import]
 from sqlalchemy.orm import relationship
 from ..db import Base
@@ -9,7 +9,7 @@ class Table(Base):
     __tablename__ = "tables"
 
     id = Column(Integer, primary_key=True, index=True)
-    restaurant_id = Column(Integer, index=True, nullable=True)
+    restaurant_id = Column(Integer, ForeignKey("restaurants.id"), index=True, nullable=True)
     table_number = Column(String, index=True)
     qr_code = Column(Text, nullable=True)
     capacity = Column(Integer, default=4)

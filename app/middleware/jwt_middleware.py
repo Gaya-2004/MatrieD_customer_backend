@@ -1,28 +1,33 @@
 """
-JWT Middleware for role-based access control
+JWT Middleware for role-based and restaurant-isolated access control
 - SUPER_ADMIN: Has access to all restaurants
-- HOTEL_ADMIN: Has access only to their assigned restaurant
+- HOTEL_ADMIN / MANAGER / ADMIN / CASHIER / WAITER: Strictly isolated to their assigned restaurant_id
 """
-from datetime import datetime, timezone
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from jose import jwt, JWTError
 from ..models.user import User
-from ..models.kds_session import KDSTerminalSession, ensure_kds_session_table
 from ..utils.auth import SECRET_KEY, ALGORITHM
 
 
 def verify_jwt_token(token: str) -> dict:
     """
-    Verify JWT token and extract payload.
-    Requires a valid signature and `exp` claim.
+    Verify JWT token signature and expiration and extract payload.
+    Fail-closed: rejects dummy/unsigned tokens and expired tokens.
     """
+    if not token or token.startswith("dummy_token_"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or unsupported authentication token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     try:
         payload = jwt.decode(
             token,
             SECRET_KEY,
             algorithms=[ALGORITHM],
-            options={"require_exp": True},
+            options={"require_exp": True, "verify_exp": True},
         )
         user_id = payload.get("user_id") or payload.get("sub") or payload.get("id")
 
@@ -33,7 +38,6 @@ def verify_jwt_token(token: str) -> dict:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        # Normalize payload so downstream code can safely rely on user_id
         if "user_id" not in payload:
             payload["user_id"] = user_id
 
@@ -47,40 +51,32 @@ def verify_jwt_token(token: str) -> dict:
         )
 
 
-def get_user_from_token(token: str, db: Session, request_device_id: str | None = None) -> User:
+def get_user_from_token(token: str, db: Session) -> User:
     """
-    Get user object from JWT token.
-    Resolves strictly by exact user_id from the verified JWT and enforces
-    is_active, is_approved, and KDS terminal device/branch binding.
+    Get authenticated staff User object from JWT token.
+    Never falls back to email, role, or arbitrary active users.
     """
     payload = verify_jwt_token(token)
 
-    token_type = payload.get("type")
-    if token_type and token_type not in ("access", "kds_terminal"):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token type",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
     account_type = payload.get("account_type")
-    if account_type in ("CUSTOMER", "RIDER"):
+    role_claim = payload.get("role")
+    if account_type in ("CUSTOMER", "RIDER") or role_claim in ("CUSTOMER", "RIDER"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Staff access required",
+            detail="Staff authentication required",
         )
 
     user_id = payload.get("user_id")
     try:
-        user_pk = int(user_id)
+        uid = int(user_id)
     except (ValueError, TypeError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid user ID in token",
+            detail="Invalid user identifier in token",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user = db.query(User).filter(User.id == user_pk).first()
+    user = db.query(User).filter(User.id == uid).first()
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -90,135 +86,88 @@ def get_user_from_token(token: str, db: Session, request_device_id: str | None =
 
     if not user.is_active:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User account is inactive",
-            headers={"WWW-Authenticate": "Bearer"},
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is inactive or disabled",
         )
 
-    if user.role == "WAITER":
-        if user.is_approved is not True:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Account pending approval",
-            )
-    elif user.is_approved is False:
+    if user.role == "WAITER" and not user.is_approved:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account pending approval",
+            detail="Waiter account is pending approval",
         )
 
-    # KDS terminal tokens are device-bound, branch-bound, revocable, and scoped to KDS_TERMINAL.
-    if account_type == "KDS_TERMINAL" or payload.get("role") == "KDS_TERMINAL":
-        token_device_id = (payload.get("device_id") or "").strip()
-        token_restaurant_id = payload.get("restaurant_id")
-        token_jti = (payload.get("jti") or "").strip()
-        if not token_device_id or token_restaurant_id is None or not token_jti:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid KDS terminal token binding",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        if request_device_id is not None and request_device_id.strip() != token_device_id:
+    if user.role != "SUPER_ADMIN":
+        if user.restaurant_id is None:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="KDS terminal token is bound to a different device",
+                detail=f"{user.role} must have a restaurant assigned",
             )
-        if user.role != "SUPER_ADMIN" and user.restaurant_id != token_restaurant_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="KDS terminal token branch mismatch",
-            )
-        ensure_kds_session_table(db)
-        kds_session = (
-            db.query(KDSTerminalSession)
-            .filter(KDSTerminalSession.jti == token_jti)
-            .first()
-        )
-        if not kds_session or kds_session.revoked_at is not None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="KDS terminal session revoked or invalid",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        exp_dt = kds_session.expires_at
-        if exp_dt.tzinfo is None:
-            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
-        if exp_dt <= datetime.now(timezone.utc):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="KDS terminal session expired",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        if (
-            kds_session.restaurant_id != token_restaurant_id
-            or kds_session.device_id != token_device_id
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="KDS terminal session binding mismatch",
-            )
-        # Expose effective scoped role/branch on a transient view without mutating DB state
-        db.expunge(user)
-        user.role = "KDS_TERMINAL"
-        user.restaurant_id = token_restaurant_id
-        user._kds_device_id = token_device_id
-        user._kds_jti = token_jti
+        token_rid = payload.get("restaurant_id")
+        if token_rid is not None:
+            try:
+                if int(token_rid) != int(user.restaurant_id):
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Token restaurant assignment mismatch. Please log in again.",
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+            except (ValueError, TypeError):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid restaurant claim in token",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
 
     return user
 
 
 def check_restaurant_access(
-    user: User, 
-    restaurant_id: int, 
-    require_owner: bool = False
+    user: User,
+    restaurant_id: int,
+    require_owner: bool = False,
 ) -> bool:
     """
     Check if user has access to a specific restaurant.
-    Only SUPER_ADMIN has unrestricted cross-restaurant access.
+    - SUPER_ADMIN (with no restaurant pinning): Can access any restaurant.
+    - All other staff roles: Strictly limited to their DB-assigned restaurant_id.
     """
-    if user.role == "SUPER_ADMIN":
+    if user.role == "SUPER_ADMIN" and user.restaurant_id is None:
         return True
 
-    if user.role in ["HOTEL_ADMIN", "ADMIN", "MANAGER", "CASHIER", "WAITER", "KDS_TERMINAL"]:
+    if user.role in ["HOTEL_ADMIN", "ADMIN", "MANAGER", "CASHIER", "WAITER"]:
         if user.restaurant_id is None:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"{user.role} must have a restaurant assigned"
+                detail=f"{user.role} must have a restaurant assigned",
             )
 
-        if user.restaurant_id != restaurant_id:
+        if restaurant_id is None or int(user.restaurant_id) != int(restaurant_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access denied: You can only access restaurant {user.restaurant_id}"
+                detail=f"Access denied: You can only access restaurant {user.restaurant_id}",
             )
 
         return True
 
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail=f"Access denied: Role '{user.role}' is not authorized"
+        detail=f"Access denied: Role '{user.role}' is not authorized",
     )
 
 
 def get_user_restaurant_filter(user: User) -> int | None:
     """
-    Get the restaurant_id filter based on user role
-    
-    Used for querying data - filters results based on user's access level
-    
-    Args:
-        user: User object
-        
-    Returns:
-        int | None: restaurant_id to filter by, or None if SUPER_ADMIN (no filter)
+    Get the authoritative restaurant_id filter based on user role.
+    - SUPER_ADMIN: None (may specify a restaurant filter or view platform-wide)
+    - All other staff roles: Strictly user.restaurant_id from DB
     """
-    if user.role == "SUPER_ADMIN":
-        # SUPER_ADMIN sees all restaurants (no filter)
+    if user.role == "SUPER_ADMIN" and user.restaurant_id is None:
         return None
-    
-    if user.role == "HOTEL_ADMIN":
-        # HOTEL_ADMIN sees only their restaurant
-        return user.restaurant_id
-    
-    # Default: restrict access
+
+    if user.restaurant_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"{user.role} must have a restaurant assigned",
+        )
+
     return user.restaurant_id

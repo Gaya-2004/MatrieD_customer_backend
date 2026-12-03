@@ -162,8 +162,9 @@ def delete_table(table_id: int, user = Depends(get_current_user), db: Session = 
     from ..models.dine_in_session import DineInSession
     from sqlalchemy import text
 
-    # Check if there is an active order (safe text cast for varchar/int column)
+    # Check if there is an active order for THIS restaurant only (safe text cast for varchar/int column)
     active_order = db.query(Order).filter(
+        Order.restaurant_id == table.restaurant_id,
         text("(orders.table_id = :tid_str OR orders.table_id = :tnum)").bindparams(
             tid_str=str(table_id),
             tnum=str(table.table_number)
@@ -174,10 +175,10 @@ def delete_table(table_id: int, user = Depends(get_current_user), db: Session = 
     if active_order:
         raise HTTPException(status_code=400, detail="Cannot delete a table that currently has an active order.")
         
-    # Detach historical orders to prevent foreign key violations
+    # Detach historical orders ONLY within this table's restaurant
     db.execute(
-        text("UPDATE orders SET table_id = NULL WHERE table_id = :tid_str OR table_id = :tnum"),
-        {"tid_str": str(table_id), "tnum": str(table.table_number)}
+        text("UPDATE orders SET table_id = NULL WHERE restaurant_id = :rid AND (table_id = :tid_str OR table_id = :tnum)"),
+        {"rid": table.restaurant_id, "tid_str": str(table_id), "tnum": str(table.table_number)}
     )
 
     # Dine-in sessions hold billing history and require a table (NOT NULL FK). Never delete
