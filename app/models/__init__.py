@@ -1,6 +1,7 @@
 # Import all models in dependency order
 from .restaurant import Restaurant
 from .user import User
+from .kds_session import KDSTerminalSession
 from .menu import MenuCategory, MenuItem, CateringOrderMenu
 from .table import Table
 from .dine_in_session import DineInSession

@@ -91,13 +91,22 @@ class CustomerLoginPayload(BaseModel):
     verification_token: Optional[str] = None
 
 
+CUSTOMER_TOKEN_EXPIRE_MINUTES = int(os.getenv("CUSTOMER_TOKEN_EXPIRE_MINUTES", str(60 * 24 * 7)))
+
+
 def _build_token(phone: str, customer_id: int) -> str:
     from ..utils.auth import SECRET_KEY, ALGORITHM
+    now = datetime.utcnow()
+    expire = now + timedelta(minutes=CUSTOMER_TOKEN_EXPIRE_MINUTES)
     return jwt.encode({
-        "sub": phone, 
+        "sub": phone,
         "user_id": str(customer_id),
         "role": "CUSTOMER",
-        "account_type": "CUSTOMER"
+        "account_type": "CUSTOMER",
+        "type": "access",
+        "iat": int(now.timestamp()),
+        "nbf": int(now.timestamp()),
+        "exp": expire,
     }, SECRET_KEY, algorithm=ALGORITHM)
 
 

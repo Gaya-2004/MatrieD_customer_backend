@@ -1,12 +1,23 @@
+import time
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Response, Request
 from sqlalchemy.orm import Session
 from ..db import SessionLocal
 from ..models.user import User
+from ..models.kds_session import KDSTerminalSession, ensure_kds_session_table
 from ..models.restaurant import Restaurant
-from ..utils.auth import verify_password, create_token, hash_password
-from ..schemas import LoginRequest, LoginResponse, UserResponse, SignupRequest, ManagerUpdate, KDSTerminalLoginRequest
+from ..utils.auth import verify_password, create_token, create_kds_terminal_token, hash_password
+from ..schemas import (
+    LoginRequest,
+    LoginResponse,
+    UserResponse,
+    SignupRequest,
+    ManagerUpdate,
+    KDSTerminalLoginRequest,
+    KDSTerminalRevokeRequest,
+)
 from ..utils.dependencies import get_current_user
-from ..utils.roles import require_role
+from ..utils.roles import require_role, require_restaurant_access
 
 router = APIRouter()
 
@@ -29,16 +40,25 @@ def login(data: LoginRequest, response: Response, db: Session = Depends(get_db))
     if not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid password")
 
+    if not user.is_active:
+        raise HTTPException(status_code=401, detail="User account is inactive")
+
+    if user.role == "WAITER":
+        if user.is_approved is not True:
+            raise HTTPException(status_code=403, detail="Account pending approval")
+    elif user.is_approved is False:
+        raise HTTPException(status_code=403, detail="Account pending approval")
+
     if data.role:
         norm_role = data.role.upper().replace("-", "_").replace(" ", "_")
-        if norm_role in ["SUPER_ADMIN", "ADMIN"]:
-            if user.role not in ["SUPER_ADMIN", "ADMIN"] or user.restaurant_id is not None:
+        if norm_role == "SUPER_ADMIN":
+            if user.role != "SUPER_ADMIN" or user.restaurant_id is not None:
                 raise HTTPException(
                     status_code=403,
                     detail="Super admin login requires a super admin account with no assigned restaurant."
                 )
-        elif norm_role in ["HOTEL_ADMIN", "HOTEL_MANAGER", "MANAGER"]:
-            if user.role not in ["HOTEL_ADMIN", "MANAGER"] or user.restaurant_id is None:
+        elif norm_role in ["HOTEL_ADMIN", "HOTEL_MANAGER", "MANAGER", "ADMIN"]:
+            if user.role not in ["HOTEL_ADMIN", "MANAGER", "ADMIN"] or user.restaurant_id is None:
                 raise HTTPException(
                     status_code=403,
                     detail="Hotel manager login requires a hotel manager account assigned to a restaurant."
@@ -81,52 +101,45 @@ def login(data: LoginRequest, response: Response, db: Session = Depends(get_db))
 
 
 @router.post("/api/v1/auth/kds-terminal-login")
-def kds_terminal_login(data: KDSTerminalLoginRequest, response: Response, db: Session = Depends(get_db)):
+def kds_terminal_login(
+    data: KDSTerminalLoginRequest,
+    response: Response,
+    user = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """
-    Connect a kitchen display directly by selecting a hotel.
-    No credentials required — issues an active terminal session for the kitchen staff.
+    Issue a short-lived, device-bound, branch-bound KDS terminal session.
+    Requires an authenticated SUPER_ADMIN or branch admin/manager for the target restaurant.
     """
+    require_role(user, ["SUPER_ADMIN", "HOTEL_ADMIN", "ADMIN", "MANAGER"])
+    require_restaurant_access(user, data.restaurant_id)
+
+    device_id = (data.device_id or "").strip()
+    if len(device_id) < 3:
+        raise HTTPException(status_code=400, detail="Valid device_id is required")
+
     restaurant = db.query(Restaurant).filter(Restaurant.id == data.restaurant_id).first()
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurant not found")
 
-    # Find the HOTEL_ADMIN or staff for this restaurant
-    user = db.query(User).filter(
-        User.restaurant_id == restaurant.id,
-        User.role == "HOTEL_ADMIN",
-        User.is_active == True
-    ).first()
-
-    if not user:
-        user = db.query(User).filter(
-            User.restaurant_id == restaurant.id,
-            User.is_active == True
-        ).first()
-
-    if not user:
-        # Create a dedicated terminal user for this restaurant
-        user = User(
-            name=f"{restaurant.name} Kitchen",
-            email=f"kds_terminal_{restaurant.id}@maitred.local",
-            password_hash=hash_password("kds_terminal_secure_key"),
-            role="HOTEL_ADMIN",
-            restaurant_id=restaurant.id,
-            is_active=True
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-
-    # Issue a long-lived 365-day KDS terminal token so kitchen displays never expire
-    from datetime import timedelta
-    token = create_token(user, expires_delta=timedelta(days=365))
+    ensure_kds_session_table(db)
+    token, expires_in, jti, expire = create_kds_terminal_token(user, restaurant.id, device_id)
+    session_row = KDSTerminalSession(
+        jti=jti,
+        user_id=user.id,
+        restaurant_id=restaurant.id,
+        device_id=device_id,
+        expires_at=expire,
+    )
+    db.add(session_row)
+    db.commit()
 
     response.set_cookie(
         key="access_token",
         value=token,
         httponly=True,
-        max_age=31536000,
-        expires=31536000,
+        max_age=expires_in,
+        expires=expires_in,
         secure=False,
         samesite="lax"
     )
@@ -134,14 +147,59 @@ def kds_terminal_login(data: KDSTerminalLoginRequest, response: Response, db: Se
     return {
         "access_token": token,
         "token_type": "bearer",
+        "expires_in": expires_in,
+        "jti": jti,
+        "device_id": device_id,
         "user": {
             "id": user.id,
             "name": f"{restaurant.name} Kitchen Display",
-            "role": "HOTEL_ADMIN",
+            "role": "KDS_TERMINAL",
             "restaurant_id": restaurant.id,
-            "restaurant_name": restaurant.name
+            "restaurant_name": restaurant.name,
+            "device_id": device_id,
         }
     }
+
+
+@router.post("/api/v1/auth/kds-terminal-revoke")
+def kds_terminal_revoke(
+    data: KDSTerminalRevokeRequest,
+    user = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Revoke active KDS terminal session(s) server-side by jti or (restaurant_id + device_id).
+    """
+    require_role(user, ["SUPER_ADMIN", "HOTEL_ADMIN", "ADMIN", "MANAGER"])
+    ensure_kds_session_table(db)
+
+    query = db.query(KDSTerminalSession).filter(KDSTerminalSession.revoked_at.is_(None))
+    if data.jti:
+        query = query.filter(KDSTerminalSession.jti == data.jti.strip())
+    elif data.restaurant_id is not None and data.device_id:
+        require_restaurant_access(user, data.restaurant_id)
+        query = query.filter(
+            KDSTerminalSession.restaurant_id == data.restaurant_id,
+            KDSTerminalSession.device_id == data.device_id.strip(),
+        )
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide jti or both restaurant_id and device_id",
+        )
+
+    sessions = query.all()
+    if not sessions:
+        raise HTTPException(status_code=404, detail="No active KDS terminal session found")
+
+    now = datetime.now(timezone.utc)
+    for sess in sessions:
+        require_restaurant_access(user, sess.restaurant_id)
+        sess.revoked_at = now
+        sess.revoked_by = user.id
+
+    db.commit()
+    return {"revoked_count": len(sessions)}
 
 
 @router.post("/api/v1/auth/signup")
@@ -207,10 +265,31 @@ def signup(data: SignupRequest, response: Response, db: Session = Depends(get_db
 
 
 @router.post("/api/v1/auth/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     """
-    Logout endpoint - clears the authentication cookie
+    Logout endpoint - clears the authentication cookie and revokes KDS terminal session if present.
     """
+    token = request.cookies.get("access_token")
+    if not token:
+        auth_header = request.headers.get("Authorization")
+        if auth_header and auth_header.lower().startswith("bearer "):
+            token = auth_header.split(" ", 1)[1].strip()
+    if token:
+        try:
+            from jose import jwt
+            from ..utils.auth import SECRET_KEY, ALGORITHM
+            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"verify_exp": False})
+            if (payload.get("account_type") == "KDS_TERMINAL" or payload.get("role") == "KDS_TERMINAL") and payload.get("jti"):
+                ensure_kds_session_table(db)
+                sess = db.query(KDSTerminalSession).filter(
+                    KDSTerminalSession.jti == payload["jti"],
+                    KDSTerminalSession.revoked_at.is_(None),
+                ).first()
+                if sess:
+                    sess.revoked_at = datetime.now(timezone.utc)
+                    db.commit()
+        except Exception:
+            pass
     response.delete_cookie(key="access_token")
     return {"message": "Logged out successfully"}
 
@@ -359,15 +438,15 @@ def refresh_token(request: Request, response: Response, db: Session = Depends(ge
     Silently refresh the access token if it exists in the cookies or header.
     Even if expired, we decode it and issue a new one if the user is still valid.
     """
-    token = request.cookies.get("access_token")
-    if not token:
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.startswith("Bearer "):
-            token = auth_header.split(" ")[1]
-        elif auth_header and auth_header.startswith("bearer "):
-            token = auth_header.split(" ")[1]
-        elif auth_header:
+    token = None
+    auth_header = request.headers.get("Authorization")
+    if auth_header:
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header.split(" ", 1)[1].strip()
+        else:
             token = auth_header.strip()
+    if not token:
+        token = request.cookies.get("access_token")
             
     if not token:
         raise HTTPException(status_code=401, detail="No token provided")
@@ -375,36 +454,49 @@ def refresh_token(request: Request, response: Response, db: Session = Depends(ge
     try:
         from jose import jwt
         from ..utils.auth import SECRET_KEY, ALGORITHM, create_token
-        from ..middleware.jwt_middleware import verify_jwt_token
 
-        if token.startswith("dummy_token_"):
-            payload = verify_jwt_token(token)
-        else:
-            # Decode ignoring expiry
-            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"verify_exp": False})
-            
+        # Decode verified signature (allowing expired access token within 24h window until Phase 2 refresh tokens)
+        payload = jwt.decode(
+            token,
+            SECRET_KEY,
+            algorithms=[ALGORITHM],
+            options={"verify_exp": False},
+        )
+
+        if "exp" not in payload:
+            raise HTTPException(status_code=401, detail="Token missing required expiration claim")
+
+        account_type = payload.get("account_type")
+        if account_type in ("CUSTOMER", "RIDER", "KDS_TERMINAL") or payload.get("role") == "KDS_TERMINAL":
+            raise HTTPException(status_code=403, detail="Token type cannot be refreshed via staff refresh endpoint")
+
+        exp = payload.get("exp")
+        try:
+            exp_ts = float(exp)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=401, detail="Invalid expiration claim in token")
+
+        if time.time() - exp_ts > 86400:
+            raise HTTPException(
+                status_code=401,
+                detail="Token expired more than 24 hours ago; please log in again",
+            )
+
         user_id = payload.get("user_id") or payload.get("sub")
-        
-        user = None
-        if user_id:
-            try:
-                user = db.query(User).filter(User.id == int(user_id)).first()
-            except (ValueError, TypeError):
-                pass
+        try:
+            user_pk = int(user_id)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=401, detail="Invalid user ID in token")
 
-        if not user and payload.get("email"):
-            user = db.query(User).filter(User.email == payload.get("email")).first()
-
-        if not user and payload.get("role"):
-            user = db.query(User).filter(User.role == payload.get("role"), User.is_active == True).first()
-
-        if not user:
-            user = db.query(User).filter(User.is_active == True).first()
+        user = db.query(User).filter(User.id == user_pk).first()
 
         if not user or not user.is_active:
             raise HTTPException(status_code=401, detail="User not found or inactive")
 
-        if user.role == "WAITER" and not user.is_approved:
+        if user.role == "WAITER":
+            if user.is_approved is not True:
+                raise HTTPException(status_code=403, detail="Account pending approval")
+        elif user.is_approved is False:
             raise HTTPException(status_code=403, detail="Account pending approval")
             
         # Create new token

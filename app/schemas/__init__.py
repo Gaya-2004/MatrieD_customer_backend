@@ -9,6 +9,13 @@ class LoginRequest(BaseModel):
 
 class KDSTerminalLoginRequest(BaseModel):
     restaurant_id: int
+    device_id: str
+
+
+class KDSTerminalRevokeRequest(BaseModel):
+    jti: Optional[str] = None
+    restaurant_id: Optional[int] = None
+    device_id: Optional[str] = None
 
 class SignupRequest(BaseModel):
     name: str

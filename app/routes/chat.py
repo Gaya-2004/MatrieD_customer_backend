@@ -1,6 +1,7 @@
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Request, HTTPException, Depends
 import httpx
 import os
+from ..utils.dependencies import get_current_user
 
 router = APIRouter()
 
@@ -27,7 +28,7 @@ GEMINI_MODEL = _resolve_model()
 GEMINI_API_BASE = os.getenv("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta")
 
 @router.post("/api/chat")
-async def proxy_chat(request: Request):
+async def proxy_chat(request: Request, user = Depends(get_current_user)):
     if not GEMINI_API_KEY:
         raise HTTPException(status_code=500, detail="Gemini API Key not configured")
 

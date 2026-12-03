@@ -31,7 +31,7 @@ def get_live_orders(
     user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN", "WAITER", "CASHIER"])
+    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN", "WAITER", "CASHIER", "KDS_TERMINAL"])
 
     restaurant_id = resolve_restaurant_id(user, restaurant_id)
     cutoff = datetime.utcnow() - timedelta(hours=12)
@@ -170,7 +170,7 @@ def update_status(
     user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN"])
+    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN", "KDS_TERMINAL"])
 
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:
@@ -245,7 +245,7 @@ def get_all_orders(
     user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN", "CASHIER"])
+    require_role(user, ["HOTEL_ADMIN", "SUPER_ADMIN", "CASHIER", "KDS_TERMINAL"])
 
     restaurant_id = resolve_restaurant_id(user, restaurant_id)
     query = db.query(Order).options(

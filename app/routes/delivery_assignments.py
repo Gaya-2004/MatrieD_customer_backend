@@ -6,7 +6,14 @@ from ..db import SessionLocal
 from ..models.order import Order
 from ..models.delivery import DeliveryAssignment
 from ..services.delivery_status import update_delivery_status
-from ..utils.dependencies import get_current_rider
+from ..utils.dependencies import (
+    get_current_rider,
+    get_current_user,
+    get_current_staff_or_rider,
+    get_current_authenticated_caller,
+)
+from ..utils.roles import require_role, require_restaurant_access, resolve_restaurant_id
+from ..utils.phone import normalize_phone
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel
 from datetime import datetime
@@ -25,11 +32,18 @@ class AssignmentCreate(BaseModel):
     rider_id: int
 
 @router.post("/api/v1/delivery/assignments")
-def create_assignment(payload: AssignmentCreate, db: Session = Depends(get_db)):
+def create_assignment(
+    payload: AssignmentCreate,
+    user = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    require_role(user, ["SUPER_ADMIN", "HOTEL_ADMIN", "ADMIN", "MANAGER"])
     order = db.query(Order).filter(Order.id == payload.order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
-        
+
+    require_restaurant_access(user, order.restaurant_id)
+
     assignment = db.query(DeliveryAssignment).filter(
         DeliveryAssignment.order_id == payload.order_id,
         DeliveryAssignment.status == "UNASSIGNED"
@@ -56,19 +70,31 @@ def create_assignment(payload: AssignmentCreate, db: Session = Depends(get_db)):
     return assignment
 
 @router.get("/api/v1/delivery/orders/available")
-def get_available_orders(db: Session = Depends(get_db)):
+def get_available_orders(
+    restaurant_id: int | None = None,
+    caller: dict = Depends(get_current_staff_or_rider),
+    db: Session = Depends(get_db)
+):
     from ..models.restaurant import Restaurant
     # Find orders of type Delivery that are CONFIRMED or PREPARING
     # and do NOT have an active DeliveryAssignment
     active_assignments = db.query(DeliveryAssignment.order_id).filter(
         DeliveryAssignment.status.notin_(["CANCELLED", "FAILED", "REJECTED", "UNASSIGNED"])
     ).subquery()
-    
-    available_orders = db.query(Order).filter(
+
+    query = db.query(Order).filter(
         Order.order_type == "DELIVERY",
         Order.status.in_(["PENDING", "CONFIRMED", "PREPARING", "READY"]),
         ~Order.id.in_(active_assignments)
-    ).order_by(Order.created_at.desc()).all()
+    )
+    if caller["type"] == "STAFF":
+        staff_user = caller["user"]
+        require_role(staff_user, ["SUPER_ADMIN", "HOTEL_ADMIN", "ADMIN", "MANAGER", "CASHIER"])
+        eff_rid = resolve_restaurant_id(staff_user, restaurant_id)
+        if eff_rid is not None:
+            query = query.filter(Order.restaurant_id == eff_rid)
+
+    available_orders = query.order_by(Order.created_at.desc()).all()
     
     result = []
     for o in available_orders:
@@ -105,10 +131,29 @@ def get_available_orders(db: Session = Depends(get_db)):
 
 
 @router.get("/api/v1/delivery/orders/{order_id}/assignment")
-def get_assignment(order_id: int, db: Session = Depends(get_db)):
+def get_assignment(
+    order_id: int,
+    caller: dict = Depends(get_current_authenticated_caller),
+    db: Session = Depends(get_db)
+):
+    order = db.query(Order).filter(Order.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
     assignment = db.query(DeliveryAssignment).filter(
         DeliveryAssignment.order_id == order_id
     ).order_by(DeliveryAssignment.id.desc()).first()
+
+    if caller["type"] == "STAFF":
+        require_restaurant_access(caller["user"], order.restaurant_id)
+    elif caller["type"] == "RIDER":
+        if not assignment or assignment.rider_id != caller["rider"].id:
+            raise HTTPException(status_code=403, detail="Not authorized to view this assignment")
+    elif caller["type"] == "CUSTOMER":
+        cust = caller["customer"]
+        if normalize_phone(order.customer_phone or "") != normalize_phone(cust.phone or "") and order.user_id != cust.id:
+            raise HTTPException(status_code=403, detail="Not authorized to view this assignment")
+
     if not assignment:
         raise HTTPException(status_code=404, detail="No assignment found for this order")
     return assignment

@@ -18,48 +18,88 @@ def get_db():
         db.close()
 
 
+def _extract_bearer_or_cookie_token(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> str | None:
+    if credentials:
+        return credentials.credentials
+    if "Authorization" in request.headers:
+        auth_header = request.headers["Authorization"]
+        if auth_header.lower().startswith("bearer "):
+            return auth_header[7:].strip()
+        return auth_header.strip()
+    if "access_token" in request.cookies:
+        return request.cookies["access_token"]
+    return None
+
+
 def get_current_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db)
 ):
     """
-    Dependency function to get the current authenticated user from JWT token
-    
-    Checks for token in Authorization header first, then in cookies
-    
-    Args:
-        request: FastAPI request object
-        credentials: HTTP Bearer token from request header (optional)
-        db: Database session
-        
-    Returns:
-        User: Authenticated user object
-        
-    Raises:
-        HTTPException: If token is invalid or user not found
+    Dependency function to get the current authenticated user from JWT token.
+    Checks for token in Authorization header first, then in cookies.
     """
-    token = None
-    
-    # First, try to get token from Authorization header
-    if credentials:
-        token = credentials.credentials
-    elif "Authorization" in request.headers:
-        auth_header = request.headers["Authorization"]
-        if auth_header.lower().startswith("bearer "):
-            token = auth_header[7:].strip()
-        else:
-            token = auth_header.strip()
-    # If not in header, try to get from cookie
-    elif "access_token" in request.cookies:
-        token = request.cookies["access_token"]
-    
+    token = _extract_bearer_or_cookie_token(request, credentials)
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    
-    user = get_user_from_token(token, db)
-    
-    return user
+
+    device_id = request.headers.get("X-Device-Id") or request.headers.get("x-device-id")
+    return get_user_from_token(token, db, request_device_id=device_id)
+
+
+def get_current_staff_or_rider(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db)
+):
+    """Authenticate either a staff user or a delivery rider."""
+    token = _extract_bearer_or_cookie_token(request, credentials)
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    from ..middleware.jwt_middleware import verify_jwt_token
+    payload = verify_jwt_token(token)
+    role = payload.get("role")
+    account_type = payload.get("account_type")
+
+    if role == "RIDER" or account_type == "RIDER":
+        rider = get_current_rider(request, credentials, db)
+        return {"type": "RIDER", "rider": rider}
+
+    if role == "CUSTOMER" or account_type == "CUSTOMER":
+        raise HTTPException(status_code=403, detail="Staff or rider access required")
+
+    device_id = request.headers.get("X-Device-Id") or request.headers.get("x-device-id")
+    user = get_user_from_token(token, db, request_device_id=device_id)
+    return {"type": "STAFF", "user": user}
+
+
+def get_current_authenticated_caller(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db)
+):
+    """Authenticate any valid staff user, rider, or customer."""
+    token = _extract_bearer_or_cookie_token(request, credentials)
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    from ..middleware.jwt_middleware import verify_jwt_token
+    payload = verify_jwt_token(token)
+    role = payload.get("role")
+    account_type = payload.get("account_type")
+
+    if role == "RIDER" or account_type == "RIDER":
+        return {"type": "RIDER", "rider": get_current_rider(request, credentials, db)}
+    if role == "CUSTOMER" or account_type == "CUSTOMER":
+        return {"type": "CUSTOMER", "customer": get_current_customer(request, credentials, db)}
+
+    device_id = request.headers.get("X-Device-Id") or request.headers.get("x-device-id")
+    return {"type": "STAFF", "user": get_user_from_token(token, db, request_device_id=device_id)}
 
 def get_current_rider(
     request: Request,
