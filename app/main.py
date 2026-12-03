@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 # pyrefly: ignore [missing-import]
 from fastapi.middleware.cors import CORSMiddleware
-from .routes import auth, menu, orders, table, inventory, restaurants, reports, customer, recipes, customer_delivery, delivery_assignments, delivery_tracking, payments, rider, catering, admin_catering, data_management, waiter, chat, operations
+from .routes import auth, menu, orders, table, inventory, restaurants, reports, customer, recipes, customer_delivery, delivery_assignments, delivery_tracking, payments, rider, catering, admin_catering, data_management, waiter, chat, operations, whatsapp
 from .mcp import router as mcp_router
 
 import logging
@@ -175,3 +175,4 @@ app.include_router(data_management.router)
 app.include_router(waiter.router)
 app.include_router(chat.router)
 app.include_router(operations.router)
+app.include_router(whatsapp.router)
