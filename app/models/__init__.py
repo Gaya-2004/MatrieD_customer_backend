@@ -29,4 +29,23 @@ from .delivery import (
     DeliveryAssignment,
     RiderLocation,
     DeliveryStatusHistory
+)
+from .tenant import (
+    Organization,
+    Branch,
+    UserIdentity,
+    Role,
+    Permission,
+    RolePermission,
+    LegacyRoleMapping,
+    UserMembership,
+    OrganizationSetting,
+    BranchSetting,
+    OrganizationBranding,
+    OrganizationFeature,
+    AuditLog,
+    UserSession,
+    LegacyMapping,
+    BranchBillCounter,
+    BranchTakeawayToken,
 )
